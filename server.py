@@ -30,9 +30,11 @@ class Server:
         self.VoiceSocket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.VoiceListener = mp.Process(target=self.VoiceChat)
     
+        self.MainSocket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.MainSocket.bind(("0.0.0.0", protocol.SERVER_TCP_PORT))
         self.MainSocket.listen(5)
 
+        self.VoiceSocket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.VoiceSocket.bind(("0.0.0.0", protocol.SERVER_UDP_PORT))
 
     def disconnect(self, client: Client_Info) -> None:
