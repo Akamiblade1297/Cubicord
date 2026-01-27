@@ -2,6 +2,8 @@
 #include "network.hpp"
 #include "protocol.h"
 #include "funcs.h"
+#include <cstring>
+#include <netinet/in.h>
 #include <sstream>
 #include <format>
 #include <thread>
@@ -59,15 +61,22 @@ PREAMBLE_START:
 
     std::thread listener(&Client::Listener, this, data);
     std::thread worker(&Client::Worker, this);
-    std::thread voice_chat(&Client::VoiceChat, this);
+    std::thread voice_listener(&Client::VoiceListener, this);
+    std::thread voice_sender(&Client::VoiceSender, this);
+    std::thread mixer(&Client::Mixer, this);
 
     listener.detach();
     worker.detach();
-    voice_chat.detach();
+    voice_listener.detach();
+    voice_sender.detach();
+    mixer.detach();
     error   = NOERROR;
     running = true;
     listener_running = true;
-    voice_running = true;
+    worker_running   = true;
+    vlistener_running= true;
+    vsender_running  = true;
+    worker_running   = true;
 }
 
 Client::~Client() {
@@ -77,31 +86,16 @@ Client::~Client() {
     delete main_sock;
     delete voice_sock;
 }
-template <typename T>
-void Client::pushSave ( std::queue<T>& queue, std::mutex& mutex, T data ) {
-    if ( !running ) return;
-    std::lock_guard<std::mutex> lock(mutex);
-    queue.push(data);
-}
-
-template <typename T>
-void Client::popSave( std::queue<T>& queue, std::mutex& mutex, T& data ) {
-    while ( queue.empty() && running ) {}
-    if ( !running ) return;
-    std::lock_guard<std::mutex> lock(mutex);
-    data = queue.front();
-    queue.pop();
-}
 
 void Client::close() {
     running = false;
     main_sock->Close();
     voice_sock->Close();
 
-    while ( listener_running || voice_running ) {}
+    while ( listener_running || worker_running || vlistener_running || vsender_running || mixer_running ) {}
 }
 
-void Client::Listener( std::string data ) {while(1){
+void Client::Listener( std::string data ) {while(running){
     for ( 
         std::string seg = split(data, MESSAGE_DEL, LEFT); 
         seg != "";
@@ -119,9 +113,12 @@ void Client::Listener( std::string data ) {while(1){
     } data += d;
 }}
 
-void Client::Worker() {while(1){
+void Client::Worker() {while(running){
     std::string req = popData();
-    if ( !listener_running ) break;
+    if ( !running ) {
+        worker_running = false;
+        break;
+    }
 
     if ( req == CHAT_MESSAGE ) {
         std::string user = popData();
@@ -170,8 +167,42 @@ void Client::Worker() {while(1){
     }
 }}
 
-void Client::VoiceChat() {
-    voice_running = false;
+void Client::VoiceListener() {while(running) {
+    std::string ip;
+    unsigned short port;
+    std::string data;
+    int len = voice_sock->ReceiveFrom(data, AUDIO_DATA_SIZE+USERNAME_MAXL+1, ip, port);
+    if ( len <= 0 ) {
+        vlistener_running = false;
+        if ( running ) {
+            error = BADSOCK;
+            close();
+        } break;
+    } else if ( !( ip == main_sock->StrAddress("%I") && port == server_udp ) ) {
+        status = "Warning! Received data from unknown endpoint on voice stream";
+        continue;
+    }
+
+    std::string user = split(data, MESSAGE_DEL, LEFT);
+    if ( data.size() != AUDIO_DATA_SIZE || user.size() == 0 || user.size() > USERNAME_MAXL ) {
+        vlistener_running = false;
+        if ( running ) {
+            error = PROTVIO;
+            close();
+        } break;
+    }
+
+    char* audio = new char[AUDIO_DATA_SIZE];
+    memcpy(audio, data.c_str(), AUDIO_DATA_SIZE);
+    pushAudio(users[user], (AUDIO_FORMAT*)audio);
+}}
+
+void Client::VoiceSender() {
+    vsender_running = false;
+}
+
+void Client::Mixer() {
+    mixer_running = false;
 }
 
 bool         Client::isRunning() const { return running; }

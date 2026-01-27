@@ -220,11 +220,11 @@ int Socket::ReceiveFrom ( char* buffer, size_t bufsize, std::string& ip, unsigne
     return len;
 }
 
-sockaddr_in Socket::Address () {
+sockaddr_in Socket::Address () const {
     return addr;
 }
 
-std::string Socket::StrAddress( const char* format ) { 
+std::string Socket::StrAddress( const char* format ) const { 
     char ip[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &addr.sin_addr, ip, INET_ADDRSTRLEN);
     unsigned short port = ntohs(addr.sin_port);

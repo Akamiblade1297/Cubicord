@@ -213,14 +213,14 @@ public:
    * @brief Get Address info
    * @return sockaddr_in structure
    */
-  sockaddr_in Address ();
+  sockaddr_in Address () const;
 
   /**
    * @brief Get formatted address string
    * @param format String format
    * @return Formatted address string
    */
-  std::string StrAddress( const char* format );
+  std::string StrAddress( const char* format ) const;
 };
 
 #endif // NETWORK_H

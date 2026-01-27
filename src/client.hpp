@@ -16,7 +16,7 @@ enum Status {
 struct User_Info {
     double volume = 1;
     std::bitset<2> status;
-    std::queue<float> voice_buffer;
+    std::queue<AUDIO_FORMAT*> voice_buffer;
     std::mutex voice_mu;
 };
 
@@ -40,7 +40,10 @@ private:
 
     bool running;
     bool listener_running;
-    bool voice_running;
+    bool worker_running;
+    bool vlistener_running;
+    bool vsender_running;
+    bool mixer_running;
     Client_Error error;
 
     Client_Error chat_err;
@@ -58,9 +61,19 @@ private:
     std::mutex messages_mu;
 
     template <typename T>
-    void pushSave ( std::queue<T>& queue, std::mutex& mutex, T data );
+    void pushSave ( std::queue<T>& queue, std::mutex& mutex, T data ) {
+        if ( !running ) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        queue.push(data);
+    }
     template <typename T>
-    void popSave( std::queue<T>& queue, std::mutex& mutex, T& data );
+    void popSave( std::queue<T>& queue, std::mutex& mutex, T& data ) {
+        while ( queue.empty() && running ) {}
+        if ( !running ) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        data = queue.front();
+        queue.pop();
+    }
 
     inline std::string popData() {
         std::string data = "";
@@ -75,19 +88,20 @@ private:
         pushSave<std::string>(messages, messages_mu, message);
     }
 
-    inline float popAudio(User_Info* user) {
-        float audio = 0;
-        popSave<float>(user->voice_buffer, user->voice_mu, audio);
+    inline AUDIO_FORMAT* popAudio(User_Info* user) {
+        AUDIO_FORMAT* audio = nullptr;
+        popSave<AUDIO_FORMAT*>(user->voice_buffer, user->voice_mu, audio);
         return audio;
     }
-    inline void pushAudio(User_Info* user, float data) {
-        pushSave<float>(user->voice_buffer, user->voice_mu, data);
+    inline void pushAudio(User_Info* user, AUDIO_FORMAT* data) {
+        pushSave<AUDIO_FORMAT*>(user->voice_buffer, user->voice_mu, data);
     }
 
     void Listener ( std::string data );
     void Worker ();
 
-    void VoiceChat ();
+    void VoiceListener ();
+    void VoiceSender   ();
     void Mixer ();
 public:
     Client ( 

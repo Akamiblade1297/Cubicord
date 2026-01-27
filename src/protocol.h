@@ -30,10 +30,14 @@ constexpr size_t MESSAGE_MAXL = 100;
 
 /* AUDIO */
 constexpr int AUDIO_RATE     = 44100;
-constexpr int AUDIO_CHUNK    = 1024;
-constexpr int AUDIO_WIDTH    = 4;
-constexpr int AUDIO_FORMAT   = paFloat32;
+constexpr int AUDIO_CHUNK    = 256;
 constexpr int AUDIO_CHANNELS = 1;
+
+#define       AUDIO_FORMAT     float
+constexpr int AUDIO_PA_FORMAT= paFloat32;
+constexpr int AUDIO_WIDTH    = sizeof(AUDIO_FORMAT);
+
+constexpr int AUDIO_DATA_SIZE = AUDIO_CHUNK * AUDIO_CHANNELS * AUDIO_WIDTH;
 
 
 /* SERVER */

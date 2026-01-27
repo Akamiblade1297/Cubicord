@@ -73,17 +73,16 @@ bool Server::message ( std::string message, std::string username ) {
 
 void Server::VoiceChat () {while(1){
     sockaddr_in addr;
-    constexpr int dsize = AUDIO_CHUNK*AUDIO_WIDTH;
     std::string data;
-    int res = voice_sock->ReceiveFrom(data, dsize, &addr);
+    int res = voice_sock->ReceiveFrom(data, AUDIO_DATA_SIZE, &addr);
     if ( res <= 0 ) {
         std::cout << "Voice stream closed\n"; 
         voice_running = false;
         // delete voice_sock;
         if (running) close("Voice socket corrupted");
         break;
-    } else if ( res < dsize ) {
-        data += std::string(0, dsize-res);
+    } else if ( res < AUDIO_DATA_SIZE ) {
+        data += std::string(0, AUDIO_DATA_SIZE-res);
     }
 
     std::string msg;
