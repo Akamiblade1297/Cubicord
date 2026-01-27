@@ -9,8 +9,8 @@ OBJ_DIR = obj
 DEBUG_OBJ_DIR = $(DEBUG_BUILD_DIR)/$(OBJ_DIR)
 RELEASE_OBJ_DIR = $(RELEASE_BUILD_DIR)/$(OBJ_DIR)
 
-CFLAGS_GENERAL = --std=c++23 -Wall
-CFLAGS_DEBUG = $(CFLAGS_GENERAL) -g -fsanitize=address -O0
+CFLAGS_GENERAL = --std=c++23 -Wall -Wextra -Wpedantic
+CFLAGS_DEBUG = $(CFLAGS_GENERAL) -g -fsanitize=address,undefined -O0
 CFLAGS_RELEASE = $(CFLAGS_GENERAL) -O2
 
 SRCS_GENERAL = src/funcs.cpp src/network.cpp

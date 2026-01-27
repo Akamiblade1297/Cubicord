@@ -5,6 +5,7 @@
 #include <queue>
 #include <bitset>
 #include <mutex>
+#include <atomic>
 #include <vector>
 
 #define MUTE 0
@@ -24,9 +25,9 @@ struct Client_Info {
 
 class Server {
 private:
-    bool running;
-    bool establisher_running;
-    bool voice_running;
+    std::atomic<bool> running;
+    std::atomic<bool> establisher_running;
+    std::atomic<bool> voice_running;
     std::vector<Client_Info*> clients;
     std::mutex client_mu;
     Socket* main_sock;

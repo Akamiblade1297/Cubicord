@@ -3,6 +3,7 @@
 
 #include "protocol.h"
 #include "network.hpp"
+#include <atomic>
 #include <string>
 #include <bitset>
 #include <queue>
@@ -38,15 +39,15 @@ private:
     std::string username;
     std::string status;
 
-    bool running;
-    bool listener_running;
-    bool worker_running;
-    bool vlistener_running;
-    bool vsender_running;
-    bool mixer_running;
+    std::atomic<bool> running;
+    std::atomic<bool> listener_running;
+    std::atomic<bool> worker_running;
+    std::atomic<bool> vlistener_running;
+    std::atomic<bool> vsender_running;
+    std::atomic<bool> mixer_running;
     Client_Error error;
 
-    Client_Error chat_err;
+    std::atomic<Client_Error> chat_err;
     std::mutex chat_mu;
 
     Socket* main_sock;

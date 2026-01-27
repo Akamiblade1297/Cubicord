@@ -22,8 +22,8 @@ Server::Server(bool* succ) : running(false) {
     }
     *succ = true;
 
-    establisher_running = true;
-    voice_running = true;
+    establisher_running.store(true);
+    voice_running.store(true);
 }
 
 Server::~Server() {
@@ -278,7 +278,7 @@ void Server::close( std::string reason ) {
 
     main_sock->Close();
     voice_sock->Close();
-    while ( establisher_running || voice_running || !clients.empty() ) {}
+    while ( establisher_running.load() || voice_running.load() || !clients.empty() ) {}
 }
 
 bool Server::isRunning() { return running; }

@@ -2,6 +2,7 @@
 #include "network.hpp"
 #include "protocol.h"
 #include "funcs.h"
+#include <atomic>
 #include <cstring>
 #include <netinet/in.h>
 #include <sstream>
@@ -11,6 +12,7 @@
 
 Client::Client ( std::string user, std::string serv_ip, unsigned short serv_tcp_port, unsigned short serv_udp_port ) {
     username = user;
+    serv_udp_port = serv_udp_port;
 
     bool succ1, succ2;
     main_sock  = new Socket(TCP_Client, serv_ip.c_str(), serv_tcp_port, &succ1);
@@ -18,40 +20,46 @@ Client::Client ( std::string user, std::string serv_ip, unsigned short serv_tcp_
     if ( !succ1 || !succ2 ) {
         voice_sock->Close();
         error   = BADSOCK;
-        running = false;
+        running.store(false, std::memory_order_release);
         return;
     }
-    goto PREAMBLE_START;
-ERROR_CONNECTION_RESET:
-    error = CONNRST;
-    running = false;
-    return;
 
-PREAMBLE_START:
     unsigned short udp_port = voice_sock->Address().sin_port;
     std::ostringstream msg;
     msg << PREAMBLE_CLIENT
         << std::string((char*)&udp_port, 2)
         << username;
-    if ( main_sock->SendAll(msg.str()) != 0 )
-        goto ERROR_CONNECTION_RESET;
+    if ( main_sock->SendAll(msg.str()) != 0 ) {
+        error = CONNRST;
+        running.store(false, std::memory_order_release);
+        return;
+    }
 
     std::string preamble;
-    if ( main_sock->ReceiveAll(preamble, strlen(PREAMBLE_SERVER)) != 0 )
-        goto ERROR_CONNECTION_RESET;
+    if ( main_sock->ReceiveAll(preamble, strlen(PREAMBLE_SERVER)) != 0 ) {
+        error = CONNRST;
+        running.store(false, std::memory_order_release);
+        return;
+    }
     else if ( preamble != PREAMBLE_SERVER ) {
         error = BADSERV;
-        running = false;
+        running.store(false, std::memory_order_release);
         return;
     }
 
     unsigned char pcount;
-    if ( main_sock->ReceiveAll((char*)&pcount, 1) != 0 )
-        goto ERROR_CONNECTION_RESET;
+    if ( main_sock->ReceiveAll((char*)&pcount, 1) != 0 ) {
+        error = CONNRST;
+        running.store(false, std::memory_order_release);
+        return;
+    }
 
     std::string data;
-    if ( main_sock->Receive(data, 8096) <= 0 )
-        goto ERROR_CONNECTION_RESET;
+    if ( main_sock->Receive(data, 8096) <= 0 ) {
+        error = CONNRST;
+        running.store(false, std::memory_order_release);
+        return;
+    }
     
     while ( pcount > 0 ) {
         std::string username = split(data, MESSAGE_DEL, LEFT);
@@ -70,17 +78,17 @@ PREAMBLE_START:
     voice_listener.detach();
     voice_sender.detach();
     mixer.detach();
-    error   = NOERROR;
-    running = true;
-    listener_running = true;
-    worker_running   = true;
-    vlistener_running= true;
-    vsender_running  = true;
-    worker_running   = true;
+    error           = NOERROR;
+    listener_running .store(true);
+    worker_running   .store(true);
+    vlistener_running.store(true);
+    vsender_running  .store(true);
+    worker_running   .store(true);
+    running          .store(true, std::memory_order_release);
 }
 
 Client::~Client() {
-    if ( running ) close();
+    if ( running.load() ) close();
     for ( auto[username, uinfo] : users )
         delete uinfo;
     delete main_sock;
@@ -88,11 +96,11 @@ Client::~Client() {
 }
 
 void Client::close() {
-    running = false;
+    running.store(false);
     main_sock->Close();
     voice_sock->Close();
 
-    while ( listener_running || worker_running || vlistener_running || vsender_running || mixer_running ) {}
+    while ( listener_running.load() || worker_running.load() || vlistener_running.load() || vsender_running.load() || mixer_running.load() ) {}
 }
 
 void Client::Listener( std::string data ) {while(running){
@@ -104,26 +112,26 @@ void Client::Listener( std::string data ) {while(running){
     std::string d;
     int len = main_sock->Receive(d, 1024);
     if ( len <= 0 ) {
-        listener_running = false;
+        listener_running.store(false);
         pushData("A97THECUBE"); // So worker doesn't block on popData();
-        if ( running ) {
+        if ( running.load() ) {
             error = BADSOCK;
             close();
         } break;
     } data += d;
 }}
 
-void Client::Worker() {while(running){
+void Client::Worker() {while(running.load()){
     std::string req = popData();
-    if ( !running ) {
-        worker_running = false;
+    if ( !running.load() ) {
+        worker_running.store(false);
         break;
     }
 
     if ( req == CHAT_MESSAGE ) {
         std::string user = popData();
         std::string message = popData();
-        if ( user == username ) chat_err = NOERROR;
+        if ( user == username ) chat_err.store(NOERROR);
         pushMessage(std::format("{}: {}", user, message));
     } else if ( req == JOIN_MESSAGE ) {
         std::string user = popData();
@@ -157,7 +165,7 @@ void Client::Worker() {while(running){
 
         users[user]->status[MUTE] = mute;
     } else if ( req == ERR_BADMSG ) {
-        chat_err = BADMSG;
+        chat_err.store(BADMSG);
         pushMessage("BAD MESSAGE");
     } else if ( req == ERR_UNKREQ ) {
         std::string ureq = popData();
@@ -173,8 +181,8 @@ void Client::VoiceListener() {while(running) {
     std::string data;
     int len = voice_sock->ReceiveFrom(data, AUDIO_DATA_SIZE+USERNAME_MAXL+1, ip, port);
     if ( len <= 0 ) {
-        vlistener_running = false;
-        if ( running ) {
+        vlistener_running.store(false);
+        if ( running.load() ) {
             error = BADSOCK;
             close();
         } break;
@@ -185,8 +193,8 @@ void Client::VoiceListener() {while(running) {
 
     std::string user = split(data, MESSAGE_DEL, LEFT);
     if ( data.size() != AUDIO_DATA_SIZE || user.size() == 0 || user.size() > USERNAME_MAXL ) {
-        vlistener_running = false;
-        if ( running ) {
+        vlistener_running.store(false);
+        if ( running.load() ) {
             error = PROTVIO;
             close();
         } break;
@@ -198,11 +206,11 @@ void Client::VoiceListener() {while(running) {
 }}
 
 void Client::VoiceSender() {
-    vsender_running = false;
+    vsender_running.store(false);
 }
 
 void Client::Mixer() {
-    mixer_running = false;
+    mixer_running.store(false);
 }
 
 bool         Client::isRunning() const { return running; }
@@ -216,8 +224,8 @@ Client_Error Client::chat( std::string message ) {
         << message
         << MESSAGE_DEL;
     main_sock->Send(msg.str());
-    chat_err = UNKERR;
-    while ( chat_err == UNKERR ) {}
+    chat_err.store(UNKERR);
+    while ( chat_err.load() == UNKERR ) {}
     return chat_err;
 }
 
@@ -246,7 +254,7 @@ std::vector<std::string> Client::userList() const {
 }
 Client_Error Client::userStatus( std::string user, Status stat, bool& val ) const {
     if ( ! users.contains(user) ) return NOTFOUND;
-    val = users.at(user)->status[val];
+    val = users.at(user)->status[stat];
     return NOERROR;
 }
 std::string Client::statusInfo() const { return status; }
