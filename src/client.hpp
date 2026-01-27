@@ -3,6 +3,8 @@
 
 #include "protocol.h"
 #include "network.hpp"
+#include <algorithm>
+#include <portaudio.h>
 #include <atomic>
 #include <string>
 #include <bitset>
@@ -21,6 +23,15 @@ struct User_Info {
     std::mutex voice_mu;
 };
 
+struct Voice_Info {
+    std::string ip;
+    unsigned short port;
+    Socket** voice_sock;
+    std::map<std::string, User_Info*>* users;
+    std::string username;
+    std::atomic<bool>* running;
+};
+
 enum Client_Error {
     UNKERR  = -1,
     NOERROR =  0,
@@ -32,10 +43,13 @@ enum Client_Error {
     CONNRST =  6,
     BADSERV =  7,
     NOTFOUND=  8,
+    AUDIOERR=  9,
 };
 class Client {
 private:
     std::map<std::string, User_Info*> users;
+    std::mutex users_mu;
+
     std::string username;
     std::string status;
 
@@ -43,9 +57,15 @@ private:
     std::atomic<bool> listener_running;
     std::atomic<bool> worker_running;
     std::atomic<bool> vlistener_running;
-    std::atomic<bool> vsender_running;
     std::atomic<bool> mixer_running;
     Client_Error error;
+
+    PaStream* voice_stream;
+    PaStreamParameters voice_input_params;
+    PaStreamParameters voice_output_params;
+    PaDeviceIndex voice_input_device;
+    PaDeviceIndex voice_output_device;
+    Voice_Info vinfo;
 
     std::atomic<Client_Error> chat_err;
     std::mutex chat_mu;
@@ -60,6 +80,8 @@ private:
 
     std::queue<std::string> messages;
     std::mutex messages_mu;
+
+    void getAudioDevices ();
 
     template <typename T>
     void pushSave ( std::queue<T>& queue, std::mutex& mutex, T data ) {
@@ -102,8 +124,36 @@ private:
     void Worker ();
 
     void VoiceListener ();
-    void VoiceSender   ();
     void Mixer ();
+
+    static int VoiceSender (
+            const void* input, void* output,
+            unsigned long frameCount,
+            const PaStreamCallbackTimeInfo* timeInfo,
+            PaStreamCallbackFlags statusFlags,
+            void* userData)
+    {
+        Voice_Info* vinfo = static_cast<Voice_Info*>(userData);
+        if ( !vinfo->running->load() )
+            return paComplete;
+        if ( vinfo->users->empty() )
+            return paContinue;
+        User_Info* user = vinfo->users->at(vinfo->username);
+        if ( user->status.test(MICB) || user->status.test(MUTE) )
+            return paContinue;
+
+        const char* in = static_cast<const char*>(input);
+        std::string data(AUDIO_DATA_SIZE, '\0');
+        for ( size_t i = 0 ; i < AUDIO_DATA_SIZE ; i++ ) {
+            data[i] = in[i]*user->volume;
+        }
+
+        (*vinfo->voice_sock)->SendTo(data, vinfo->ip, vinfo->port);
+        const AUDIO_FORMAT* inf = static_cast<const AUDIO_FORMAT*>(input);
+        AUDIO_FORMAT* outf = static_cast<AUDIO_FORMAT*>(output);
+        std::copy(inf, inf+frameCount, outf);
+        return paContinue;
+    }
 public:
     Client ( 
             std::string user,

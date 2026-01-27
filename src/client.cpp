@@ -2,6 +2,7 @@
 #include "network.hpp"
 #include "protocol.h"
 #include "funcs.h"
+#include <portaudio.h>
 #include <atomic>
 #include <cstring>
 #include <netinet/in.h>
@@ -13,6 +14,42 @@
 Client::Client ( std::string user, std::string serv_ip, unsigned short serv_tcp_port, unsigned short serv_udp_port ) {
     username = user;
     serv_udp_port = serv_udp_port;
+
+    getAudioDevices();
+    voice_input_params.device = voice_input_device;
+    voice_input_params.channelCount = AUDIO_CHANNELS;
+    voice_input_params.sampleFormat = AUDIO_PA_FORMAT;
+    voice_input_params.suggestedLatency = 
+        Pa_GetDeviceInfo(voice_input_device)->defaultLowInputLatency;
+    voice_input_params.hostApiSpecificStreamInfo = nullptr;
+
+    voice_output_params.device = voice_output_device;
+    voice_output_params.channelCount = AUDIO_CHANNELS;
+    voice_output_params.sampleFormat = AUDIO_PA_FORMAT;
+    voice_output_params.suggestedLatency = 
+        Pa_GetDeviceInfo(voice_output_device)->defaultLowOutputLatency;
+    voice_output_params.hostApiSpecificStreamInfo = nullptr;
+
+    vinfo.ip         = server_ip;
+    vinfo.port       = server_udp;
+    vinfo.voice_sock = &voice_sock;
+    vinfo.username   = username;
+    vinfo.users      = &users;
+    vinfo.running    = &running;
+
+    PaError err = Pa_OpenStream(&voice_stream,
+                  &voice_input_params, &voice_output_params,
+                  AUDIO_RATE, AUDIO_CHUNK, 0,
+                  Client::VoiceSender, &vinfo);
+    if ( err != paNoError ) {
+        error = AUDIOERR;
+        running.store(false, std::memory_order_release);
+    }
+    err = Pa_StartStream(voice_stream);
+    if ( err != paNoError ) {
+        error = AUDIOERR;
+        running.store(false, std::memory_order_release);
+    }
 
     bool succ1, succ2;
     main_sock  = new Socket(TCP_Client, serv_ip.c_str(), serv_tcp_port, &succ1);
@@ -70,19 +107,16 @@ Client::Client ( std::string user, std::string serv_ip, unsigned short serv_tcp_
     std::thread listener(&Client::Listener, this, data);
     std::thread worker(&Client::Worker, this);
     std::thread voice_listener(&Client::VoiceListener, this);
-    std::thread voice_sender(&Client::VoiceSender, this);
     std::thread mixer(&Client::Mixer, this);
 
     listener.detach();
     worker.detach();
     voice_listener.detach();
-    voice_sender.detach();
     mixer.detach();
     error           = NOERROR;
     listener_running .store(true);
     worker_running   .store(true);
     vlistener_running.store(true);
-    vsender_running  .store(true);
     worker_running   .store(true);
     running          .store(true, std::memory_order_release);
 }
@@ -100,10 +134,14 @@ void Client::close() {
     main_sock->Close();
     voice_sock->Close();
 
-    while ( listener_running.load() || worker_running.load() || vlistener_running.load() || vsender_running.load() || mixer_running.load() ) {}
+    while ( listener_running.load() || worker_running.load() || vlistener_running.load() || mixer_running.load() || Pa_IsStreamActive(voice_stream) ) {}
 }
 
-void Client::Listener( std::string data ) {while(running){
+void Client::Listener( std::string data ) {while(1){
+    if ( !running.load() ) {
+        listener_running.store(false);
+        break;
+    }
     for ( 
         std::string seg = split(data, MESSAGE_DEL, LEFT); 
         seg != "";
@@ -121,7 +159,7 @@ void Client::Listener( std::string data ) {while(running){
     } data += d;
 }}
 
-void Client::Worker() {while(running.load()){
+void Client::Worker() {while(1){
     std::string req = popData();
     if ( !running.load() ) {
         worker_running.store(false);
@@ -134,10 +172,12 @@ void Client::Worker() {while(running.load()){
         if ( user == username ) chat_err.store(NOERROR);
         pushMessage(std::format("{}: {}", user, message));
     } else if ( req == JOIN_MESSAGE ) {
+        std::lock_guard<std::mutex> lock(users_mu);
         std::string user = popData();
         users.emplace(user, new User_Info);
         pushMessage(std::format("{} has joined the server", user));
     } else if ( req == DISC_MESSAGE ) {
+        std::lock_guard<std::mutex> lock(users_mu);
         std::string user = popData();
         delete users[user];
         users.erase(user);
@@ -175,7 +215,11 @@ void Client::Worker() {while(running.load()){
     }
 }}
 
-void Client::VoiceListener() {while(running) {
+void Client::VoiceListener() {while(1) {
+    if ( !running.load() ) {
+        vlistener_running.store(false);
+        break;
+    }
     std::string ip;
     unsigned short port;
     std::string data;
@@ -200,18 +244,34 @@ void Client::VoiceListener() {while(running) {
         } break;
     }
 
-    char* audio = new char[AUDIO_DATA_SIZE];
-    memcpy(audio, data.c_str(), AUDIO_DATA_SIZE);
-    pushAudio(users[user], (AUDIO_FORMAT*)audio);
+    if ( !users[username]->status.test(MUTE) ) {
+        char* audio = new char[AUDIO_DATA_SIZE];
+        memcpy(audio, data.c_str(), AUDIO_DATA_SIZE);
+        pushAudio(users[user], (AUDIO_FORMAT*)audio);
+    }
 }}
 
-void Client::VoiceSender() {
-    vsender_running.store(false);
-}
-
-void Client::Mixer() {
-    mixer_running.store(false);
-}
+void Client::Mixer() {while (1){
+    if ( !running.load() ) {
+        mixer_running.store(false);
+        break;
+    }
+    AUDIO_FORMAT* audio = new AUDIO_FORMAT[AUDIO_CHUNK];
+    for ( int i = 0 ; i < AUDIO_CHUNK ; i++ )
+        audio[i] = 0;
+    std::lock_guard<std::mutex> lock(users_mu);
+    for ( auto[_, user] : users ) {
+        AUDIO_FORMAT* naudio = popAudio(user);
+        if ( naudio != nullptr ) {
+            for ( int i = 0 ; i < AUDIO_CHUNK ; i++ ) {
+                audio[i] += *naudio;
+            }
+        }
+    }
+    for ( int i = 0 ; i < AUDIO_CHUNK ; i++ )
+        audio[i] /= users.size();
+    Pa_WriteStream(voice_stream, audio, AUDIO_CHUNK);
+}}
 
 bool         Client::isRunning() const { return running; }
 Client_Error Client::Error()     const { return error;   }
@@ -258,3 +318,18 @@ Client_Error Client::userStatus( std::string user, Status stat, bool& val ) cons
     return NOERROR;
 }
 std::string Client::statusInfo() const { return status; }
+
+void Client::getAudioDevices() {
+// #ifdef __linux__
+//     std::string device = "pulse";
+//     for ( int i = 0 ; i < Pa_GetDeviceCount() ; i++ ) {
+//         if ( device == Pa_GetDeviceInfo(i)->name ) {
+//             voice_input_device = i;
+//             voice_output_device = i;
+//             return;
+//         }
+//     }
+// #endif
+    voice_input_device = Pa_GetDefaultInputDevice();
+    voice_output_device = Pa_GetDefaultInputDevice();
+}
